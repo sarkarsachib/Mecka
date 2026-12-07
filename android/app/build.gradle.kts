@@ -16,7 +16,9 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        consumerProguardFiles("consumer-rules.pro")
+
+        buildConfigField("boolean", "DEV_MODE", "false")
+        buildConfigField("boolean", "ROOT_ACCESS", "false")
     }
 
     buildTypes {
@@ -72,6 +74,11 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = false
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -121,11 +128,11 @@ dependencies {
     // Security
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
-    // Bluetooth
-    implementation("androidx.bluetooth:bluetooth:1.0.0-alpha02")
+    // Background execution
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
 
     // Logging
-    implementation("com.github.ajalt:timberkt:1.5.1")
+    implementation("com.jakewharton.timber:timber:5.0.1")
 
     // Testing
     testImplementation("junit:junit:4.13.2")

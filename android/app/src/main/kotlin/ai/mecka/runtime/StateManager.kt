@@ -21,9 +21,11 @@ class StateManager(private val context: Context) {
 
     fun setState(key: String, value: Any) {
         stateStore[key] = value
+        // Listeners run synchronously so a caller observes its own change;
+        // persistence stays asynchronous.
+        notifyListeners(key, value)
         stateScope.launch {
             saveStateToPreferences(key, value)
-            notifyListeners(key, value)
         }
     }
 
@@ -31,11 +33,14 @@ class StateManager(private val context: Context) {
         return stateStore[key]
     }
 
+    /** Immutable snapshot of every currently stored key, for diagnostics. */
+    fun snapshot(): Map<String, Any?> = stateStore.toMap()
+
     fun removeState(key: String) {
         stateStore.remove(key)
+        notifyListeners(key, null)
         stateScope.launch {
             sharedPrefs.edit().remove(key).apply()
-            notifyListeners(key, null)
         }
     }
 
@@ -68,13 +73,11 @@ class StateManager(private val context: Context) {
     }
 
     private fun notifyListeners(key: String, newValue: Any?) {
-        stateScope.launch {
-            listeners[key]?.forEach { listener ->
-                try {
-                    listener.onStateChanged(key, newValue)
-                } catch (e: Exception) {
-                    Timber.e(e, "State listener failed for key: $key")
-                }
+        listeners[key]?.toList()?.forEach { listener ->
+            try {
+                listener.onStateChanged(key, newValue)
+            } catch (e: Exception) {
+                Timber.e(e, "State listener failed for key: $key")
             }
         }
     }

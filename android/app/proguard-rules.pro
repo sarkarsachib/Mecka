@@ -38,6 +38,21 @@
 # Keep all Timber logging
 -keep class timber.log.Timber { *; }
 
+# Tink (pulled in by androidx.security:security-crypto) references optional
+# javax.annotation classes that are not on the Android runtime classpath.
+-dontwarn javax.annotation.Nullable
+-dontwarn javax.annotation.concurrent.GuardedBy
+-dontwarn javax.annotation.concurrent.Immutable
+-dontwarn javax.annotation.concurrent.ThreadSafe
+-dontwarn javax.annotation.CheckReturnValue
+
+# Tink uses reflection on its protobuf-generated key classes.
+-keep class com.google.crypto.tink.** { *; }
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn com.google.api.client.http.**
+-dontwarn org.joda.time.Instant
+
 # Keep all R classes
 -keep class **.R$* { *; }
 

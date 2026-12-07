@@ -11,6 +11,13 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Central registry and message bus for all agents (spec §2).
+ *
+ * Owns the [MessageRouter], the [ArbitrationManager] and the shared
+ * [AuditTrail] so conflict decisions made anywhere in the app are recorded in
+ * one place.
+ */
 class AgentRegistry(
     private val context: Context,
     private val stateManager: StateManager,
@@ -20,6 +27,13 @@ class AgentRegistry(
 
     private val agents = ConcurrentHashMap<String, AgentBase>()
     private val messageRouter = MessageRouter()
+
+    /** Priority arbitration for resource conflicts (spec §3). */
+    val arbitration = ArbitrationManager()
+
+    /** Shared, bounded audit trail (spec §3.5). */
+    val auditTrail: AuditTrail get() = arbitration.auditTrail
+
     private val registryScope = CoroutineScope(Dispatchers.Default + Job())
 
     fun registerAgent(agent: AgentBase): Boolean {
@@ -29,7 +43,8 @@ class AgentRegistry(
         }
 
         agents[agent.agentId] = agent
-        Timber.d("Registered agent: ${agent.agentId}")
+        stateManager.setState("agent_count", agents.size)
+        Timber.d("Registered agent: ${agent.agentId} (${agent.category})")
         return true
     }
 
@@ -37,15 +52,14 @@ class AgentRegistry(
         val agent = agents.remove(agentId)
         if (agent != null) {
             agent.shutdown()
+            stateManager.setState("agent_count", agents.size)
             Timber.d("Unregistered agent: $agentId")
             return true
         }
         return false
     }
 
-    fun getAgent(agentId: String): AgentBase? {
-        return agents[agentId]
-    }
+    fun getAgent(agentId: String): AgentBase? = agents[agentId]
 
     fun startAgent(agentId: String): Boolean {
         val agent = agents[agentId] ?: return false
@@ -86,15 +100,29 @@ class AgentRegistry(
             agent.shutdown()
         }
         agents.clear()
+        stateManager.setState("agent_count", 0)
     }
 
-    fun getAgentCount(): Int {
-        return agents.size
+    fun getAgentCount(): Int = agents.size
+
+    fun getAllAgentIds(): List<String> = agents.keys.toList()
+
+    fun getAgents(): List<AgentBase> = agents.values.toList()
+
+    fun isHealthy(): Boolean =
+        agents.isNotEmpty() && agents.values.all { it.getCurrentState() == AgentState.RUNNING }
+
+    /** Submits competing intents for arbitration and records the decision. */
+    fun arbitrate(intents: List<Intent>): ArbitrationDecision {
+        val decision = arbitration.arbitrate(intents)
+        stateManager.setState("last_arbitration", decision.reasoning)
+        return decision
     }
 
-    fun getAllAgentIds(): List<String> {
-        return agents.keys.toList()
-    }
+    fun getMessageStats(): Map<String, Long> = mapOf(
+        "delivered" to messageRouter.deliveredCount(),
+        "dropped" to messageRouter.droppedCount()
+    )
 
     companion object {
         private var instance: AgentRegistry? = null

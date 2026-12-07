@@ -1,5 +1,6 @@
 package ai.mecka.services
 
+import ai.mecka.MeckaApplication
 import ai.mecka.agents.ContextAgent
 import ai.mecka.agents.ExecutorAgent
 import ai.mecka.agents.ListenerAgent
@@ -28,35 +29,29 @@ class MeckaMainService : Service() {
     override fun onCreate() {
         super.onCreate()
         Timber.d("MeckaMainService created")
-        
-        // Initialize core systems
+
         stateManager = StateManager.getInstance(this)
         securityManager = SecurityManager.getInstance(this)
         hardwareManager = HardwareManager.getInstance(this)
         agentRegistry = AgentRegistry.getInstance(this, stateManager, securityManager, hardwareManager)
-        
-        // Initialize hardware
+
         hardwareManager.initialize()
-        
-        // Create notification channel for foreground service
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Timber.d("MeckaMainService starting")
-        
+
         if (!isServiceStarted) {
             startForegroundService()
             initializeAgents()
             isServiceStarted = true
         }
-        
+
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent): IBinder? = null
 
     override fun onDestroy() {
         Timber.d("MeckaMainService destroying")
@@ -67,8 +62,7 @@ class MeckaMainService : Service() {
     }
 
     private fun startForegroundService() {
-        val notification = createNotification()
-        startForeground(NOTIFICATION_ID, notification)
+        startForeground(NOTIFICATION_ID, createNotification())
         stateManager.setState("main_service_status", "running")
     }
 
@@ -83,9 +77,8 @@ class MeckaMainService : Service() {
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
-            
-            val notificationManager = getSystemService(NotificationManager::class.java)
-            notificationManager.createNotificationChannel(channel)
+
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
@@ -98,6 +91,7 @@ class MeckaMainService : Service() {
                 .setPriority(Notification.PRIORITY_LOW)
                 .build()
         } else {
+            @Suppress("DEPRECATION")
             Notification.Builder(this)
                 .setContentTitle("Mecka")
                 .setContentText("Agentic intelligence running")
@@ -109,31 +103,51 @@ class MeckaMainService : Service() {
 
     private fun initializeAgents() {
         Timber.d("Initializing agents")
-        
-        // Create and register agents
-        val listenerAgent = ListenerAgent(stateManager, securityManager, hardwareManager, agentRegistry)
-        val executorAgent = ExecutorAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
-        val contextAgent = ContextAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
-        
-        agentRegistry.registerAgent(listenerAgent)
-        agentRegistry.registerAgent(executorAgent)
-        agentRegistry.registerAgent(contextAgent)
-        
-        // Start all agents
-        agentRegistry.initializeAllAgents()
-        agentRegistry.startAllAgents()
-        
+
+        // Agents are registered by MeckaApplication.onCreate; this only starts
+        // them so the service and the process share one agent set.
+        val app = application as? MeckaApplication
+        if (app != null) {
+            app.startAgents()
+        } else {
+            registerFallbackAgents()
+            agentRegistry.initializeAllAgents()
+            agentRegistry.startAllAgents()
+        }
+
         Timber.d("All agents initialized and started")
+    }
+
+    private fun registerFallbackAgents() {
+        if (agentRegistry.getAgentCount() > 0) return
+        agentRegistry.registerAgent(
+            ListenerAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+        )
+        agentRegistry.registerAgent(
+            ExecutorAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+        )
+        agentRegistry.registerAgent(
+            ContextAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+        )
     }
 
     private fun shutdownAgents() {
         Timber.d("Shutting down agents")
-        agentRegistry.shutdownAllAgents()
+        (application as? MeckaApplication)?.stopAgents() ?: agentRegistry.shutdownAllAgents()
         Timber.d("All agents shut down")
     }
 
     companion object {
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "mecka_service_channel"
+
+        fun start(context: android.content.Context) {
+            val intent = Intent(context, MeckaMainService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
     }
 }

@@ -1579,27 +1579,27 @@ class MeckaADBBridge {
 ### 9.4 Validation Milestones for Android Baseline
 
 #### Phase 1: Core Infrastructure
-- [ ] Basic agent runtime and lifecycle management
-- [ ] IPC message bus implementation
-- [ ] Permission system integration
-- [ ] Basic audio capture and playback
+- [x] Basic agent runtime and lifecycle management
+- [x] IPC message bus implementation
+- [x] Permission system integration
+- [x] Basic audio capture and playback
 
 #### Phase 2: Platform Integration
-- [ ] Accessibility Service implementation
-- [ ] Notification Listener Service implementation
-- [ ] Bluetooth integration with earbuds
-- [ ] Voice recognition and synthesis
+- [x] Accessibility Service implementation
+- [x] Notification Listener Service implementation
+- [x] Bluetooth integration with earbuds
+- [x] Voice recognition and synthesis
 
 #### Phase 3: Security & Arbitration
-- [ ] Security primitive implementation
-- [ ] Agent arbitration system
-- [ ] Conflict resolution mechanisms
-- [ ] Audit trail system
+- [x] Security primitive implementation
+- [x] Agent arbitration system
+- [x] Conflict resolution mechanisms
+- [x] Audit trail system
 
 #### Phase 4: Advanced Features
-- [ ] ADB bridge implementation
-- [ ] Background execution optimization
-- [ ] Cross-platform abstraction layer
+- [x] ADB bridge implementation
+- [x] Background execution optimization
+- [x] Cross-platform abstraction layer
 - [ ] Performance optimization and testing
 
 #### Phase 5: Production Readiness
@@ -1607,6 +1607,17 @@ class MeckaADBBridge {
 - [ ] Performance benchmarking
 - [ ] User experience testing
 - [ ] Documentation and deployment preparation
+
+Implementation status: Phases 1–4 are implemented in `android/` (agent runtime, message bus,
+PAL layer, all three agents, accessibility/notification/foreground services, security and
+arbitration, ADB bridge, background execution). Phase 4 "Performance optimization and testing"
+remains open because no on-device profiling has been done; Phase 5 items require a physical
+device, a test plan and a release process and have not been executed.
+
+Arbitration note: deadlock detection (§3.2) is not implemented. `ArbitrationManager` only
+arbitrates intents and tracks held resources; it does not maintain a wait graph, and every
+acquire its callers make is a single non-blocking request, so there is no wait-for cycle to
+detect. Revisit this if agents ever hold one resource while waiting on another.
 
 ## 10. Documentation & Diagrams
 
