@@ -4,7 +4,9 @@ import android.app.Application
 import ai.mecka.agents.ContextAgent
 import ai.mecka.agents.ExecutorAgent
 import ai.mecka.agents.ListenerAgent
+import ai.mecka.devtools.MeckaADBBridge
 import ai.mecka.hardware.HardwareManager
+import ai.mecka.pal.PalProvider
 import ai.mecka.runtime.AgentRegistry
 import ai.mecka.runtime.StateManager
 import ai.mecka.security.SecurityManager
@@ -17,6 +19,9 @@ class MeckaApplication : Application() {
     lateinit var stateManager: StateManager
     lateinit var securityManager: SecurityManager
     lateinit var hardwareManager: HardwareManager
+
+    /** Shared platform abstraction layer (audio, Bluetooth, system access). */
+    lateinit var pal: PalProvider
 
     @Volatile
     private var agentsStarted = false
@@ -32,10 +37,12 @@ class MeckaApplication : Application() {
         stateManager = StateManager.getInstance(this)
         securityManager = SecurityManager.getInstance(this)
         hardwareManager = HardwareManager.getInstance(this)
+        pal = PalProvider.getInstance(this, hardwareManager, securityManager)
         agentRegistry = AgentRegistry.getInstance(this, stateManager, securityManager, hardwareManager)
 
         securityManager.initialize()
         hardwareManager.initialize()
+        pal.initialize()
 
         registerAgents()
         AgentHealthWorker.schedule(this)
@@ -54,14 +61,38 @@ class MeckaApplication : Application() {
     private fun registerAgents() {
         if (agentRegistry.getAgentCount() > 0) return
 
+        val adbBridge = MeckaADBBridge()
+
         agentRegistry.registerAgent(
-            ContextAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+            ContextAgent(
+                stateManager = stateManager,
+                securityManager = securityManager,
+                hardwareManager = hardwareManager,
+                systemAccessor = pal.system,
+                agentRegistry = agentRegistry
+            )
         )
         agentRegistry.registerAgent(
-            ExecutorAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+            ExecutorAgent(
+                context = this,
+                stateManager = stateManager,
+                securityManager = securityManager,
+                hardwareManager = hardwareManager,
+                systemAccessor = pal.system,
+                adbBridge = adbBridge,
+                agentRegistry = agentRegistry
+            )
         )
         agentRegistry.registerAgent(
-            ListenerAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+            ListenerAgent(
+                context = this,
+                stateManager = stateManager,
+                securityManager = securityManager,
+                hardwareManager = hardwareManager,
+                audioApi = pal.audio,
+                bluetoothApi = pal.bluetooth,
+                agentRegistry = agentRegistry
+            )
         )
 
         agentRegistry.initializeAllAgents()
@@ -83,6 +114,7 @@ class MeckaApplication : Application() {
     fun stopAgents() {
         synchronized(this) {
             agentRegistry.shutdownAllAgents()
+            pal.shutdown()
             agentsStarted = false
             stateManager.setState("agents_started", false)
             Timber.d("All agents stopped")

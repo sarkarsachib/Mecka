@@ -8,13 +8,12 @@ import ai.mecka.runtime.MessagePriority
 import ai.mecka.runtime.StateManager
 import ai.mecka.security.SecurityManager
 import ai.mecka.hardware.HardwareManager
+import ai.mecka.pal.AudioApi
+import ai.mecka.pal.BluetoothApi
 import ai.mecka.speech.SpeechRecognitionEngine
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import timber.log.Timber
 import kotlin.math.sqrt
@@ -33,9 +32,11 @@ class ListenerAgent(
     stateManager: StateManager,
     securityManager: SecurityManager,
     hardwareManager: HardwareManager,
+    private val audioApi: AudioApi,
+    private val bluetoothApi: BluetoothApi,
     agentRegistry: AgentRegistry? = null
 ) : AgentBase(
-    agentId = "listener_agent",
+    agentId = AGENT_ID,
     agentName = "Listener Agent",
     agentDescription = "Handles audio input, wake word detection, and command extraction",
     stateManager = stateManager,
@@ -58,13 +59,7 @@ class ListenerAgent(
     data class MatchedCommand(val command: String, val confidence: Float, val extras: Map<String, Any>)
 
     @Volatile
-    private var audioRecord: AudioRecord? = null
-
-    @Volatile
     private var isRecording = false
-
-    private var bufferSize: Int = 0
-    private var captureThread: Thread? = null
 
     /**
      * Platform speech recogniser. Created in [initialize] and driven by
@@ -86,22 +81,9 @@ class ListenerAgent(
 
     override fun initialize(): Boolean {
         super.initialize()
-
-        bufferSize = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-
-        if (bufferSize == AudioRecord.ERROR_BAD_VALUE || bufferSize == AudioRecord.ERROR) {
-            Timber.e("Failed to calculate audio buffer size")
-            stateManager.setState("listener_status", "unsupported")
-            return false
-        }
-
         stateManager.setState("listener_status", "initialized")
         stateManager.setState("speech_recognition_available", speechEngine.isAvailable())
-        Timber.d("ListenerAgent initialized with buffer size: $bufferSize")
+        Timber.d("ListenerAgent initialized")
         return true
     }
 
@@ -119,46 +101,18 @@ class ListenerAgent(
             return false
         }
 
-        return try {
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize * BYTES_PER_SAMPLE
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                Timber.e("AudioRecord failed to initialise")
-                record.release()
-                stateManager.setState("listener_status", "init_failed")
-                return false
-            }
-            audioRecord = record
-            record.startRecording()
-            isRecording = true
+        isRecording = true
+        audioApi.startRecording(SAMPLE_RATE) { chunk -> onAudioChunk(chunk) }
+        applyAudioRoute()
 
-            captureThread = Thread({ captureLoop(record) }, "mecka-audio-capture").apply {
-                priority = Thread.NORM_PRIORITY + 1
-                start()
-            }
+        stateManager.setState("listener_status", "listening")
+        Timber.d("ListenerAgent started recording")
 
-            stateManager.setState("listener_status", "listening")
-            Timber.d("ListenerAgent started recording")
-
-            // Recognition runs alongside the energy gate so spoken commands
-            // reach onTranscript() even when the wake word was detected by the
-            // platform recogniser rather than the local detector.
-            speechEngine.start()
-            true
-        } catch (e: SecurityException) {
-            Timber.e(e, "Recording permission denied at runtime")
-            stateManager.setState("listener_status", "permission_denied")
-            false
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to start audio recording")
-            stateManager.setState("listener_status", "error")
-            false
-        }
+        // Recognition runs alongside the energy gate so spoken commands
+        // reach onTranscript() even when the wake word was detected by the
+        // platform recogniser rather than the local detector.
+        speechEngine.start()
+        return true
     }
 
     override fun pause(): Boolean {
@@ -206,37 +160,28 @@ class ListenerAgent(
         emitCommand(matched)
     }
 
-    private fun captureLoop(record: AudioRecord) {
-        val audioBuffer = ShortArray(bufferSize / 2)
+    /** Energy gate over one PCM16 chunk delivered by the [AudioApi]. */
+    private fun onAudioChunk(bytes: ByteArray) {
+        if (!isRecording || getCurrentState() != AgentState.RUNNING) return
+        if (bytes.size < BYTES_PER_SAMPLE) return
 
-        while (isRecording && getCurrentState() == AgentState.RUNNING) {
-            val samplesRead = try {
-                record.read(audioBuffer, 0, audioBuffer.size)
-            } catch (e: Exception) {
-                Timber.e(e, "Audio read failed")
-                break
-            }
-
-            if (samplesRead <= 0) {
-                if (samplesRead < 0) {
-                    Timber.w("AudioRecord read error: $samplesRead")
-                    break
-                }
-                continue
-            }
-
-            val segment = audioBuffer.copyOf(samplesRead)
-            val rms = rootMeanSquare(segment)
-            stateManager.setState("audio_level", rms.toInt())
-
-            if (rms < SILENCE_THRESHOLD) continue
-            if (!wakeWordDetector.detect(segment)) continue
-
-            Timber.d("Wake word detected (rms=${rms.toInt()})")
-            notifyWakeWord("audio")
-            // Audio alone cannot yield a transcript; an STT engine should call
-            // onTranscript() with the recognised text.
+        val samples = ShortArray(bytes.size / BYTES_PER_SAMPLE)
+        for (i in samples.indices) {
+            val low = bytes[i * BYTES_PER_SAMPLE].toInt() and 0xFF
+            val high = bytes[i * BYTES_PER_SAMPLE + 1].toInt()
+            samples[i] = ((high shl 8) or low).toShort()
         }
+
+        val rms = rootMeanSquare(samples)
+        stateManager.setState("audio_level", rms.toInt())
+
+        if (rms < SILENCE_THRESHOLD) return
+        if (!wakeWordDetector.detect(samples)) return
+
+        Timber.d("Wake word detected (rms=${rms.toInt()})")
+        notifyWakeWord("audio")
+        // Audio alone cannot yield a transcript; the speech engine calls
+        // onTranscript() with the recognised text.
     }
 
     private fun notifyWakeWord(source: String) {
@@ -276,29 +221,42 @@ class ListenerAgent(
     private fun stopCapture() {
         speechEngine.stop()
         isRecording = false
-        captureThread?.let { thread ->
-            try {
-                thread.join(CAPTURE_JOIN_TIMEOUT_MS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-        }
-        captureThread = null
-
-        audioRecord?.let { record ->
-            try {
-                if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
-            } catch (e: Exception) {
-                Timber.e(e, "Error stopping AudioRecord")
-            }
-            try {
-                record.release()
-            } catch (e: Exception) {
-                Timber.e(e, "Error releasing AudioRecord")
-            }
-        }
-        audioRecord = null
+        audioApi.stopRecording()
+        restoreBuiltinOutput()
         Timber.d("ListenerAgent stopped recording")
+    }
+
+    /**
+     * Routes output to a validated earbud when one is connected.
+     *
+     * An earbud that fails authentication keeps the built-in route, so an
+     * unknown headset never receives the assistant's voice output.
+     */
+    private fun applyAudioRoute() {
+        val earbud = bluetoothApi.getConnectedDevices().firstOrNull { it.deviceType == EARBUD_TYPE }
+        if (earbud == null) {
+            stateManager.setState("audio_route", "builtin")
+            return
+        }
+
+        if (!bluetoothApi.validateDevice(earbud.macAddress)) {
+            Timber.w("Earbud ${earbud.id} failed authentication")
+            stateManager.setState("audio_route", "untrusted")
+            return
+        }
+
+        val output = audioApi.getAudioOutputDevices().firstOrNull { it.type == BLUETOOTH_TYPE }
+        val routed = output != null && audioApi.setAudioOutputDevice(output.id)
+        stateManager.setState("audio_route", if (routed) EARBUD_TYPE else "builtin")
+        stateManager.setState("audio_route_device", earbud.name)
+        Timber.d("Audio route for ${earbud.name}: ${if (routed) "earbud" else "builtin"}")
+    }
+
+    private fun restoreBuiltinOutput() {
+        val speaker = audioApi.getAudioOutputDevices().firstOrNull { it.type == SPEAKER_TYPE }
+        if (speaker != null && audioApi.setAudioOutputDevice(speaker.id)) {
+            stateManager.setState("audio_route", "builtin")
+        }
     }
 
     private fun hasRecordPermission(): Boolean =
@@ -378,7 +336,11 @@ class ListenerAgent(
         private const val SILENCE_THRESHOLD = 500.0
         private const val EXACT_MATCH_CONFIDENCE = 0.95f
         private const val CONTAINS_BASE_CONFIDENCE = 0.85f
-        private const val CAPTURE_JOIN_TIMEOUT_MS = 1000L
+        private const val EARBUD_TYPE = "earbud"
+        private const val BLUETOOTH_TYPE = "bluetooth"
+        private const val SPEAKER_TYPE = "speaker"
+
+        const val AGENT_ID = "listener_agent"
 
         /** Command vocabulary, ordered longest-first so specific phrases win. */
         private val COMMAND_PHRASES: List<Pair<String, String>> = listOf(

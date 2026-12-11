@@ -7,6 +7,9 @@ import ai.mecka.runtime.MessagePriority
 import ai.mecka.runtime.StateManager
 import ai.mecka.security.SecurityManager
 import ai.mecka.hardware.HardwareManager
+import ai.mecka.devtools.MeckaADBBridge
+import ai.mecka.pal.GestureType
+import ai.mecka.pal.SystemAccessor
 import ai.mecka.services.GenosAccessibilityService
 import android.Manifest
 import android.content.Context
@@ -29,9 +32,11 @@ class ExecutorAgent(
     stateManager: StateManager,
     securityManager: SecurityManager,
     hardwareManager: HardwareManager,
+    private val systemAccessor: SystemAccessor,
+    private val adbBridge: MeckaADBBridge? = null,
     agentRegistry: AgentRegistry? = null
 ) : AgentBase(
-    agentId = "executor_agent",
+    agentId = AGENT_ID,
     agentName = "Executor Agent",
     agentDescription = "Executes commands via Accessibility Service and reports results",
     stateManager = stateManager,
@@ -166,12 +171,16 @@ class ExecutorAgent(
             }
         }
 
-        if (command in automationCommands && accessibilityService?.get() == null) {
-            return "Accessibility service is not connected"
+        if (command in automationCommands && !canAutomate()) {
+            return "No accessibility service or ADB bridge available"
         }
 
         return null
     }
+
+    /** True when either automation backend can carry out a device action. */
+    private fun canAutomate(): Boolean =
+        accessibilityService?.get() != null || adbBridge?.isEnabled() == true
 
     fun isCommandPermitted(command: String): Boolean = permissionDenial(command) == null
 
@@ -187,67 +196,45 @@ class ExecutorAgent(
 
     private fun executeOpenCamera() {
         launch {
-            try {
-                val intent = context.packageManager.getLaunchIntentForPackage(CAMERA_PACKAGE)
-                if (intent != null) {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                    sendExecutionResult("SUCCESS", "Camera opened", true)
-                } else {
-                    val service = accessibilityService?.get()
-                    if (service != null && service.launchApp(CAMERA_PACKAGE)) {
-                        sendExecutionResult("SUCCESS", "Camera opened via accessibility", true)
-                    } else {
-                        sendExecutionResult(
-                            "FAILURE",
-                            "No camera app found and no accessibility service",
-                            false
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                Timber.e(e, "Failed to open camera")
-                sendExecutionResult("FAILURE", "Failed to open camera: ${e.message}", false)
+            if (systemAccessor.openApp(CAMERA_PACKAGE)) {
+                sendExecutionResult("SUCCESS", "Camera opened", true)
+            } else {
+                sendExecutionResult("FAILURE", "No camera app found", false)
             }
         }
     }
 
     private fun executeOpenSettings() {
         launch {
-            try {
-                val intent = Intent(android.provider.Settings.ACTION_SETTINGS)
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+            if (systemAccessor.openApp(SETTINGS_PACKAGE)) {
                 sendExecutionResult("SUCCESS", "Settings opened", true)
-            } catch (e: Exception) {
-                Timber.e(e, "Failed to open settings")
-                sendExecutionResult("FAILURE", "Failed to open settings: ${e.message}", false)
+            } else {
+                sendExecutionResult("FAILURE", "Settings could not be opened", false)
             }
         }
     }
 
     private fun executeGoBack() {
         launch {
-            val service = accessibilityService?.get()
-            if (service == null) {
-                sendExecutionResult("FAILURE", "No accessibility service available", false)
-                return@launch
-            }
-            val performed = service.performGlobalBack()
-            if (performed) {
-                sendExecutionResult("SUCCESS", "Back navigation performed", true)
-            } else {
-                sendExecutionResult("FAILURE", "Back navigation was rejected", false)
-            }
+            val performed = accessibilityService?.get()?.performGlobalBack()
+                ?: sendKeyEvent(KEYCODE_BACK)
+            sendExecutionResult(
+                if (performed) "SUCCESS" else "FAILURE",
+                if (performed) "Back navigation performed" else "Back navigation was rejected",
+                performed
+            )
         }
     }
 
     private fun executeGoHome() {
         launch {
             val service = accessibilityService?.get()
-            val performed = service?.performGlobalHome() ?: false
-            if (performed) {
+            if (service != null && service.performGlobalHome()) {
                 sendExecutionResult("SUCCESS", "Home navigation performed", true)
+                return@launch
+            }
+            if (sendKeyEvent(KEYCODE_HOME)) {
+                sendExecutionResult("SUCCESS", "Go home executed", true)
                 return@launch
             }
             try {
@@ -265,35 +252,30 @@ class ExecutorAgent(
 
     private fun executeOpenApp(packageName: String) {
         launch {
-            val service = accessibilityService?.get()
-            if (service != null && service.launchApp(packageName)) {
+            if (systemAccessor.openApp(packageName)) {
                 sendExecutionResult("SUCCESS", "Launched $packageName", true)
                 return@launch
             }
-            try {
-                val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-                if (intent == null) {
-                    sendExecutionResult("FAILURE", "No launchable activity for $packageName", false)
-                    return@launch
-                }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                sendExecutionResult("SUCCESS", "Launched $packageName", true)
-            } catch (e: Exception) {
-                Timber.e(e, "Failed to launch $packageName")
-                sendExecutionResult("FAILURE", "Failed to launch $packageName: ${e.message}", false)
+            if (launchViaAdb(packageName)) {
+                sendExecutionResult("SUCCESS", "Launched $packageName via adb", true)
+                return@launch
             }
+            sendExecutionResult("FAILURE", "No launchable activity for $packageName", false)
         }
     }
 
     private fun executeScroll(direction: String) {
         launch {
             val service = accessibilityService?.get()
-            if (service == null) {
-                sendExecutionResult("FAILURE", "No accessibility service available", false)
-                return@launch
+            val performed = if (service != null) {
+                // Semantic scroll is more precise than a blind swipe.
+                service.performScroll(direction, DEFAULT_SCROLL_AMOUNT)
+            } else {
+                systemAccessor.executeGesture(
+                    if (direction.lowercase() in DOWN_DIRECTIONS) GestureType.SCROLL_DOWN
+                    else GestureType.SCROLL_UP
+                )
             }
-            val performed = service.performScroll(direction, DEFAULT_SCROLL_AMOUNT)
             sendExecutionResult(
                 if (performed) "SUCCESS" else "FAILURE",
                 if (performed) "Scrolled $direction" else "Nothing to scroll $direction",
@@ -301,6 +283,16 @@ class ExecutorAgent(
             )
         }
     }
+
+    /** Sends a hardware key through the ADB bridge when it is enabled. */
+    private fun sendKeyEvent(keyCode: Int): Boolean =
+        adbBridge?.executeADBCommand("shell input keyevent $keyCode")?.success == true
+
+    /** Launches a package through `monkey`, the ADB way to start an app by package. */
+    private fun launchViaAdb(packageName: String): Boolean =
+        adbBridge?.executeADBCommand(
+            "shell monkey -p $packageName -c android.intent.category.LAUNCHER 1"
+        )?.success == true
 
     private fun executeTypeText(text: String) {
         launch {
@@ -354,9 +346,16 @@ class ExecutorAgent(
         const val COMMAND_TYPE_TEXT = "type text"
         const val COMMAND_LISTEN = "listen"
 
+        const val AGENT_ID = "executor_agent"
+
         private const val CAMERA_PACKAGE = "com.android.camera"
+        private const val SETTINGS_PACKAGE = "com.android.settings"
         private const val DEFAULT_MIN_CONFIDENCE = 0.6f
         private const val DEFAULT_SCROLL_AMOUNT = 1
+        private const val KEYCODE_HOME = 3
+        private const val KEYCODE_BACK = 4
+
+        private val DOWN_DIRECTIONS = setOf("down", "forward", "scroll_down")
 
         /** Commands that require a connected accessibility service. */
         val automationCommands: Set<String> = setOf(

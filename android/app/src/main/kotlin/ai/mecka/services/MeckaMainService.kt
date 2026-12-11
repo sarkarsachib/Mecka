@@ -8,6 +8,7 @@ import ai.mecka.runtime.AgentRegistry
 import ai.mecka.runtime.StateManager
 import ai.mecka.security.SecurityManager
 import ai.mecka.hardware.HardwareManager
+import ai.mecka.pal.PalProvider
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -120,14 +121,40 @@ class MeckaMainService : Service() {
 
     private fun registerFallbackAgents() {
         if (agentRegistry.getAgentCount() > 0) return
+
+        val pal = PalProvider.getInstance(this, hardwareManager, securityManager)
+        pal.initialize()
+
         agentRegistry.registerAgent(
-            ListenerAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+            ListenerAgent(
+                context = this,
+                stateManager = stateManager,
+                securityManager = securityManager,
+                hardwareManager = hardwareManager,
+                audioApi = pal.audio,
+                bluetoothApi = pal.bluetooth,
+                agentRegistry = agentRegistry
+            )
         )
         agentRegistry.registerAgent(
-            ExecutorAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+            ExecutorAgent(
+                context = this,
+                stateManager = stateManager,
+                securityManager = securityManager,
+                hardwareManager = hardwareManager,
+                systemAccessor = pal.system,
+                adbBridge = ai.mecka.devtools.MeckaADBBridge(),
+                agentRegistry = agentRegistry
+            )
         )
         agentRegistry.registerAgent(
-            ContextAgent(this, stateManager, securityManager, hardwareManager, agentRegistry)
+            ContextAgent(
+                stateManager = stateManager,
+                securityManager = securityManager,
+                hardwareManager = hardwareManager,
+                systemAccessor = pal.system,
+                agentRegistry = agentRegistry
+            )
         )
     }
 

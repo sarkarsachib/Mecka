@@ -1,5 +1,7 @@
 package ai.mecka.services
 
+import ai.mecka.agents.ExecutorAgent
+import ai.mecka.pal.PalProvider
 import ai.mecka.runtime.AgentMessage
 import ai.mecka.runtime.AgentRegistry
 import ai.mecka.runtime.MessagePriority
@@ -27,6 +29,8 @@ class GenosAccessibilityService : AccessibilityService() {
     private lateinit var agentRegistry: AgentRegistry
     private lateinit var stateManager: StateManager
 
+    private var pal: PalProvider? = null
+
     @Volatile
     private var lastContentChangePackage: String? = null
 
@@ -46,6 +50,18 @@ class GenosAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         Timber.d("GenosAccessibilityService connected")
         stateManager.setState("accessibility_service_status", "connected")
+
+        // Route PAL device control and the executor agent through this service
+        // so automation commands can run while it is connected.
+        val palProvider = PalProvider.getInstance(
+            this,
+            ai.mecka.hardware.HardwareManager.getInstance(this),
+            ai.mecka.security.SecurityManager.getInstance(this)
+        )
+        pal = palProvider
+        palProvider.system.attachAccessibilityService(this)
+        (agentRegistry.getAgent(ExecutorAgent.AGENT_ID) as? ExecutorAgent)
+            ?.setAccessibilityService(this)
 
         // Ask for the events this service actually consumes.
         serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
@@ -78,14 +94,24 @@ class GenosAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         Timber.d("GenosAccessibilityService unbound")
+        releasePal()
         stateManager.setState("accessibility_service_status", "disconnected")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         Timber.d("GenosAccessibilityService destroyed")
+        releasePal()
         stateManager.setState("accessibility_service_status", "destroyed")
         super.onDestroy()
+    }
+
+    /** Detaches this service from PAL and the executor agent. */
+    private fun releasePal() {
+        pal?.system?.attachAccessibilityService(null)
+        pal = null
+        (agentRegistry.getAgent(ExecutorAgent.AGENT_ID) as? ExecutorAgent)
+            ?.clearAccessibilityService()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

@@ -7,18 +7,14 @@ import ai.mecka.runtime.MessagePriority
 import ai.mecka.runtime.StateManager
 import ai.mecka.security.SecurityManager
 import ai.mecka.hardware.HardwareManager
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.BatteryManager
-import android.os.PowerManager
+import ai.mecka.pal.SystemAccessor
 import timber.log.Timber
 
 class ContextAgent(
-    private val context: Context,
     stateManager: StateManager,
     securityManager: SecurityManager,
     hardwareManager: HardwareManager,
+    private val systemAccessor: SystemAccessor,
     agentRegistry: AgentRegistry? = null
 ) : AgentBase(
     agentId = "context_agent",
@@ -30,18 +26,6 @@ class ContextAgent(
     agentRegistry = agentRegistry,
     category = AgentCategory.CONTEXT
 ) {
-
-    private val batteryManager: BatteryManager? by lazy {
-        context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-    }
-
-    private val powerManager: PowerManager by lazy {
-        context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    }
-
-    private val connectivityManager: ConnectivityManager? by lazy {
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    }
 
     private var lastNetworkType: String = "unknown"
 
@@ -161,71 +145,37 @@ class ContextAgent(
         )
     }
 
+    /** Reads the device snapshot through the platform abstraction layer. */
     private fun updateDeviceState() {
-        val batteryLevel = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-        val isCharging = batteryManager?.isCharging ?: false
-        val isScreenOn = powerManager.isInteractive
+        val deviceState = try {
+            systemAccessor.getDeviceState()
+        } catch (e: Exception) {
+            Timber.e(e, "Device state unavailable")
+            return
+        }
 
-        val networkType = detectNetworkType()
-        val networkStrength = detectNetworkStrength()
+        stateManager.setState("battery_level", deviceState.batteryLevel)
+        stateManager.setState("is_charging", deviceState.isCharging)
+        stateManager.setState("is_screen_on", deviceState.isScreenOn)
+        stateManager.setState("network_type", deviceState.networkType)
+        stateManager.setState("network_strength", deviceState.networkStrength)
+        stateManager.setState("storage_available", deviceState.storageAvailable)
+        stateManager.setState("memory_available", deviceState.memoryAvailable)
 
-        stateManager.setState("battery_level", batteryLevel)
-        stateManager.setState("is_charging", isCharging)
-        stateManager.setState("is_screen_on", isScreenOn)
-        stateManager.setState("network_type", networkType)
-        stateManager.setState("network_strength", networkStrength)
-
-        if (networkType != lastNetworkType) {
-            Timber.d("Network changed: $lastNetworkType -> $networkType")
+        if (deviceState.networkType != lastNetworkType) {
+            Timber.d("Network changed: $lastNetworkType -> ${deviceState.networkType}")
             broadcastContextChange(
                 "NETWORK_CHANGED",
-                mapOf("from" to lastNetworkType, "to" to networkType)
+                mapOf("from" to lastNetworkType, "to" to deviceState.networkType)
             )
-            lastNetworkType = networkType
+            lastNetworkType = deviceState.networkType
         }
 
-        Timber.d("Device state updated: battery=$batteryLevel%, charging=$isCharging, screenOn=$isScreenOn, network=$networkType")
-    }
-
-    /** Reports the transport of the active network (spec §4.1 capabilities). */
-    private fun detectNetworkType(): String {
-        val cm = connectivityManager ?: return "unavailable"
-        return try {
-            val network = cm.activeNetwork ?: return "none"
-            val caps = cm.getNetworkCapabilities(network) ?: return "none"
-            when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) -> "bluetooth"
-                else -> "unknown"
-            }
-        } catch (e: SecurityException) {
-            Timber.w("Missing ACCESS_NETWORK_STATE permission")
-            "denied"
-        } catch (e: Exception) {
-            Timber.e(e, "Network state detection failed")
-            "error"
-        }
-    }
-
-    /**
-     * Coarse signal quality: 100 when the network has validated internet
-     * access, 50 when it is connected but unvalidated, 0 when offline.
-     */
-    private fun detectNetworkStrength(): Int {
-        val cm = connectivityManager ?: return 0
-        return try {
-            val network = cm.activeNetwork ?: return 0
-            val caps = cm.getNetworkCapabilities(network) ?: return 0
-            when {
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> 100
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> 50
-                else -> 25
-            }
-        } catch (e: Exception) {
-            0
-        }
+        Timber.d(
+            "Device state updated: battery=${deviceState.batteryLevel}%, " +
+                "charging=${deviceState.isCharging}, screenOn=${deviceState.isScreenOn}, " +
+                "network=${deviceState.networkType}"
+        )
     }
 
     private fun broadcastContextChange(changeType: String, details: Map<String, Any>) {

@@ -37,6 +37,10 @@ class MeckaADBBridge(
     /** True when a usable `adb` binary can be located. */
     fun isAvailable(): Boolean = resolveBinary() != null
 
+    /** True when this build allows the bridge and a binary is present. */
+    fun isEnabled(): Boolean =
+        (BuildConfig.DEV_MODE || BuildConfig.ROOT_ACCESS) && isAvailable()
+
     /** Executes a raw ADB command, e.g. `shell getprop`. */
     fun executeADBCommand(command: String): ADBResult {
         if (!BuildConfig.DEV_MODE && !BuildConfig.ROOT_ACCESS) {
